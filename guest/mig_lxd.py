@@ -52,6 +52,21 @@ PROFILE = "miglxd"
 BRIDGE = "lxdbr0"
 KEY = "user.miglxd."  # prefix of the LXD config keys this tool owns
 # docker = true: what Docker needs to start containers inside an (unprivileged) LXD container
+# lan_nic = true: second NIC (eth1) on the VM's LAN for 'bridge' containers. DHCP address, no default
+# route and no DNS from it: only the LAN goes through eth1, so they reach the 'lan' containers of their
+# own VM (the VM itself cannot: macvlan) and the SSH port / NAT access stays as it was.
+LAN_NIC_NETPLAN = "/etc/netplan/60-mig-lxd-lan.yaml"
+LAN_NIC_YAML = """network:
+  version: 2
+  ethernets:
+    eth1:
+      dhcp4: true
+      dhcp4-overrides:
+        use-routes: false
+        use-dns: false
+      dhcp6: false
+      accept-ra: false
+"""
 DOCKER_CONF = ("security.nesting", "security.syscalls.intercept.mknod", "security.syscalls.intercept.setxattr")
 GIB = 1024**3
 
@@ -237,6 +252,7 @@ class CtSpec:
     nogpu: bool = False  # container without GPU ('gpu' left out or "none")
     network: str = "bridge"  # bridge: NAT on lxdbr0 + SSH port on the VM IP; lan: own LAN IP (macvlan, DHCP)
     docker: bool = False  # nesting + syscall interception so Docker can run inside
+    lan_nic: bool = False  # bridge containers: extra NIC on the LAN (see LAN_NIC_YAML)
 
 
 @dataclass
@@ -318,6 +334,11 @@ def load_config(path: str) -> Config:
         docker = c.get("docker", df.get("docker", False))
         if not isinstance(docker, bool):
             raise ConfigError(f"{where}: docker must be true or false")
+        lan_nic = c.get("lan_nic", df.get("lan_nic", False))
+        if not isinstance(lan_nic, bool):
+            raise ConfigError(f"{where}: lan_nic must be true or false")
+        if lan_nic and net == "lan":
+            raise ConfigError(f"{where}: lan_nic is for network = \"bridge\" (a 'lan' container is already on the LAN)")
         cts.append(
             CtSpec(
                 name=str(c["name"]),
@@ -325,6 +346,7 @@ def load_config(path: str) -> Config:
                 nogpu=nogpu,
                 network=net,
                 docker=docker,
+                lan_nic=lan_nic,
                 profile=(str(c["profile"]).lower() if c.get("profile") else None),
                 cpu=int(c.get("cpu", df["cpu"])),
                 memory=parse_size(c.get("memory", df["memory"]), f"{where}.memory"),
@@ -494,6 +516,7 @@ class CtState:
     network: str = "bridge"
     motd: str = ""
     docker: bool = False
+    lan_nic: bool = False
 
 
 def read_containers() -> list[CtState]:
@@ -532,6 +555,7 @@ def read_containers() -> list[CtState]:
                 network=cfg.get(KEY + "network") or "bridge",
                 motd=cfg.get(KEY + "motd") or "",
                 docker=all(cfg.get(k) == "true" for k in DOCKER_CONF),
+                lan_nic=(dev.get("eth1") or {}).get("nictype") == "macvlan",
             )
         )
     return out
@@ -757,11 +781,13 @@ class Plan:
     setup_needed: list[str] = field(default_factory=list)
     motd: list[str] = field(default_factory=list)  # existing containers whose login message is missing or old
     docker: dict[str, bool] = field(default_factory=dict)  # container -> Docker support on/off (restarts it)
+    lan_nic: dict[str, bool] = field(default_factory=dict)  # container -> LAN NIC added/removed (no restart)
 
     def empty(self) -> bool:
         return not (
             self.gpu_changes or self.creates or self.updates or self.rebinds or self.add_users
             or self.add_software or self.deletes or self.setup_needed or self.motd or self.docker
+            or self.lan_nic
         )
 
 
@@ -940,6 +966,8 @@ def make_plan(cfg: Config, gpus: list[Gpu], cts: list[CtState], prune: bool) -> 
             plan.updates[spec.name] = changes
         if cur.docker != spec.docker:
             plan.docker[spec.name] = spec.docker
+        if cur.lan_nic != spec.lan_nic and spec.network == "bridge":
+            plan.lan_nic[spec.name] = spec.lan_nic
         if cur.network != spec.network:
             plan.notes.append(f"{spec.name}: network {cur.network} -> {spec.network} is not changed in place (delete and recreate it)")
         if spec.nogpu:
@@ -1031,6 +1059,8 @@ def print_plan(cfg: Config, plan: Plan, gpus: list[Gpu], cts: list[CtState]) -> 
         log(f"  + users {', '.join(users)} @ {name}")
     for name, sw in plan.add_software.items():
         log(f"  + software {', '.join(sw)} @ {name}")
+    for name, on in plan.lan_nic.items():
+        log(f"  ~ {name:<16} LAN NIC (eth1) {'added' if on else 'removed'} (no restart)")
     for name, on in plan.docker.items():
         log(f"  ~ {name:<16} Docker support {'on' if on else 'off'} (restarts the container)")
     if plan.motd:
@@ -1379,11 +1409,25 @@ def uplink() -> str:
     return m.group(1)
 
 
-def ct_ip(name: str) -> str:
-    """First IPv4 of the container's eth0 (empty if it has none yet)."""
+def set_lan_nic(name: str, on: bool) -> None:
+    """Adds (hot, no restart) or removes the container's LAN NIC eth1 and its netplan file."""
+    if on:
+        if not ok(["lxc", "config", "device", "get", name, "eth1", "nictype"]):
+            lxc("config", "device", "add", name, "eth1", "nic", "nictype=macvlan", f"parent={uplink()}", "name=eth1")
+        ct_exec(name, f"umask 077; cat > {LAN_NIC_NETPLAN}", input_text=LAN_NIC_YAML)
+        ct_exec(name, "netplan generate && networkctl reload && networkctl reconfigure eth1")
+        if not ct_ip(name, "eth1"):
+            log(f"  ! {name}: eth1 got no DHCP address yet")
+    else:
+        ct_exec(name, f"rm -f {LAN_NIC_NETPLAN}; netplan generate && networkctl reload")
+        lxc("config", "device", "remove", name, "eth1", check=False)
+
+
+def ct_ip(name: str, nic: str = "eth0") -> str:
+    """First IPv4 of the container's NIC (empty if it has none yet)."""
     for _ in range(30):
         st = lxc_json("query", f"/1.0/instances/{name}/state") or {}
-        for a in ((st.get("network") or {}).get("eth0") or {}).get("addresses", []):
+        for a in ((st.get("network") or {}).get(nic) or {}).get("addresses", []):
             if a.get("family") == "inet":
                 return a["address"]
         time.sleep(2)
@@ -1471,6 +1515,8 @@ def apply(cfg: Config, config_path: str, prune: bool) -> int:
             ct_exec(spec.name, BASE_SCRIPT)
             install_software(spec.name, spec.software)
             lxc("config", "set", spec.name, f"{KEY}software={','.join(spec.software)}")
+            if spec.lan_nic:
+                set_lan_nic(spec.name, True)
             if cfg.motd:
                 install_motd(spec.name)
             new = add_users(spec.name, spec.users)
@@ -1502,6 +1548,9 @@ def apply(cfg: Config, config_path: str, prune: bool) -> int:
         if read_ct(spec.name).status != "Running":
             lxc("start", spec.name)
             wait_ready(spec.name)
+        if spec.name in plan.lan_nic:
+            log(f"  ~ {spec.name}: LAN NIC (eth1) {'on' if spec.lan_nic else 'off'}")
+            set_lan_nic(spec.name, spec.lan_nic)
         if spec.name in plan.add_software:
             log(f"  + {spec.name}: software {', '.join(plan.add_software[spec.name])}")
             install_software(spec.name, plan.add_software[spec.name])

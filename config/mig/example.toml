@@ -50,6 +50,7 @@ disk = "200GB"
 software = ["python", "uv", "pip:vllm"]
 users = ["tecnalia"]
 docker = true                  # allow Docker inside (nesting); the users install Docker themselves
+lan_nic = true                 # also on the LAN (eth1), to reach "lan" containers of the same VM
 
 [[containers]]
 name = "es-node-1"
