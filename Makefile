@@ -1,13 +1,13 @@
 # Makefile — repository maintenance tasks
 SHELL := /bin/bash
-SCRIPTS := $(shell find lib vm host guest -name '*.sh' 2>/dev/null | sort)
-PYTHON := $(shell find lib vm host guest -name '*.py' 2>/dev/null | sort)
+SCRIPTS := $(shell find lib vm host guest dgx -name '*.sh' 2>/dev/null | sort)
+PYTHON := $(shell find lib vm host guest dgx -name '*.py' 2>/dev/null | sort)
 SHELLCHECK ?= shellcheck
 
 .PHONY: help lint syntax check secrets
 
 help:
-	@echo "make lint     → shellcheck on lib/ vm/ host/ guest/"
+	@echo "make lint     → shellcheck on lib/ vm/ host/ guest/ dgx/"
 	@echo "make syntax   → bash -n on every script, py_compile on every Python file"
 	@echo "make secrets  → checks that no credentials are committed"
 	@echo "make check    → all of the above"
