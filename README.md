@@ -49,6 +49,7 @@ Requirements:
 | Split A800 GPUs (MIG) into LXD containers with users | `vm/vm_mig_lxd.sh configure config/mig/gpu2.toml 106` ([docs/mig.md](docs/mig.md)) |
 | Load test: the same notebooks in every MIG container at once | `vm/vm_mig_bench.sh run config/bench/<name>.toml -s gpu` ([docs/mig.md](docs/mig.md#load-test-vmvm_mig_benchsh)) |
 | Inventory of the cluster (what runs where) as a Markdown note | `vm/vm_inventory.sh --out <vault>/Inventario.md` ([docs](docs/vm-scripts.md#vmvm_inventorysh)) |
+| Qwen4 server on the DGX Spark, and OpenCode with it | `dgx/install.sh`, `qwenctl`, `dgx/opencode_setup.py` ([docs/dgx.md](docs/dgx.md)) |
 | Manage the cluster from Claude Code (MCP) | `mcp/proxmox/` ([README](mcp/proxmox/README.md)) |
 
 ## Layout
@@ -63,6 +64,7 @@ vm/            run on a node or on your machine and act on VMs
 host/          configure a Proxmox node (GPU passthrough)
 guest/         run INSIDE the VMs (the vm/ scripts upload them when needed)
 templates/     VMs/ (Packer) and containers/ (LXC + Ansible)
+dgx/           Qwen4 server on the DGX Spark and the OpenCode configurator
 motds/         login banner installed by the templates
 mcp/proxmox/   config of the Proxmox MCP server for Claude Code (ProxmoxMCP-Plus)
 telecomunicaciones/  WireGuard VPN on MikroTik and the YOLO training environment
@@ -76,6 +78,7 @@ docs/          documentation
 - [docs/cluster.md](docs/cluster.md): the Azeroth cluster (nodes, storage, conventions, to-do)
 - [docs/gpu.md](docs/gpu.md): GPUs (passthrough, drivers, VRAM limit)
 - [docs/mig.md](docs/mig.md): MIG slices per LXD container (configurator, checks, boot restore)
+- [docs/dgx.md](docs/dgx.md): the Qwen4 server of the DGX Spark and OpenCode
 - [docs/lab-vscode.md](docs/lab-vscode.md): working in a lab container from VS Code (for students and the teacher)
 - [docs/templates.md](docs/templates.md): VM and LXC templates
 - [docs/vpn.md](docs/vpn.md): WireGuard VPN for students (MikroTik)
