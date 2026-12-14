@@ -88,6 +88,9 @@ It writes `~/.config/opencode/proxmox/` (MCP config with the secret, mode 600; t
 | shell: `ssh`, `scp`, `rsync`, `pvesh`, `qm`, `pct` | asks first |
 
 OpenCode applies the last rule that matches, so the script writes them in this order.
+Denied tools are not even offered to the model. The server is set with `codemode: false`: by default OpenCode v2 hides MCP
+tools behind its own `execute` tool (JavaScript that calls `tools.proxmox.*`), where these rules do not apply. Running the
+script again keeps the secret already in place.
 
 ## Why this setup
 

@@ -61,17 +61,19 @@ def spans(t, obj):
     return out
 
 
-def put_first(t, obj, items, indent):
+def put_first(t, obj, items, indent, drop=()):
     """Put items at the start of the object, in this order, replacing members with the same key.
     OpenCode applies the last matching permission rule, so the order matters."""
     for key, a, e in reversed(spans(t, obj)):
-        if key in items:
+        if key in items or key in drop:
             j = skip(t, e)
             if t[j] == ",":
                 t = t[:a] + t[skip(t, j + 1):]
             else:  # the last member: drop the comma before it
                 k = len(t[:a].rstrip()) - 1
                 t = t[:k] + t[k + 1:a].rstrip() + t[e:] if t[k] == "," else t[:a] + t[e:]
+    if not items:
+        return t
     rest = spans(t, obj)
     body = ",".join(f'\n{indent}"{k}": {dumps(v, indent) if isinstance(v, dict) else json.dumps(v)}' for k, v in items.items())
     i = obj + 1
@@ -126,6 +128,10 @@ def main():
     user, token = a.token_id.split("!", 1)
 
     secret = os.environ.get("PROXMOX_TOKEN_SECRET", "").strip()
+    if not secret and cfg.exists():  # running it again keeps the secret already there
+        old = json.loads(cfg.read_text())["auth"]
+        if old.get("user") == user and old.get("token_name") == token and old.get("token_value") != PLACEHOLDER:
+            secret = old["token_value"]
     if not secret and sys.stdin.isatty():
         secret = getpass.getpass(f"Secret of {a.token_id} (empty: paste it later): ").strip()
     md.mkdir(parents=True, exist_ok=True)
@@ -158,14 +164,20 @@ def main():
         "type": "local",
         "command": ["uvx", "proxmox-mcp-plus"],
         "environment": {"PROXMOX_MCP_CONFIG": str(cfg), "REQUESTS_CA_BUNDLE": str(md / "pve-root-ca.pem")},
-        "enabled": True,
-        "timeout": 30000,
+        # OpenCode v2 otherwise hides MCP tools behind its "execute" code tool, out of reach of the rules below.
+        "codemode": False,
+        "timeout": {"startup": 30000},
     }
     root = skip(t, 0)
     for key in ("mcp", "permission"):
         if key not in members(t, root):
             t = set_member(t, root, key, "{}", "  ")
-    t = set_member(t, members(t, root)["mcp"][0], "proxmox", dumps(server, "    "), "    ")
+    mcp = members(t, root)["mcp"][0]
+    t = put_first(t, mcp, {}, "    ", drop=["proxmox"])  # the old form, mcp.proxmox
+    if "servers" not in members(t, members(t, root)["mcp"][0]):
+        t = set_member(t, members(t, root)["mcp"][0], "servers", "{}", "    ")
+    servers = members(t, members(t, root)["mcp"][0])["servers"][0]
+    t = set_member(t, servers, "proxmox", dumps(server, "      "), "      ")
     perm = members(t, root)["permission"][0]
     if t[perm] != "{":
         sys.exit(f'"permission" in {oc} is not an object; edit it by hand')
