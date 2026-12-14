@@ -49,7 +49,7 @@ Requirements:
 | Split A800 GPUs (MIG) into LXD containers with users | `vm/vm_mig_lxd.sh configure config/mig/gpu2.toml 106` ([docs/mig.md](docs/mig.md)) |
 | Load test: the same notebooks in every MIG container at once | `vm/vm_mig_bench.sh run config/bench/<name>.toml -s gpu` ([docs/mig.md](docs/mig.md#load-test-vmvm_mig_benchsh)) |
 | Inventory of the cluster (what runs where) as a Markdown note | `vm/vm_inventory.sh --out <vault>/Inventario.md` ([docs](docs/vm-scripts.md#vmvm_inventorysh)) |
-| Qwen4 server on the DGX Spark, and OpenCode with it | `dgx/install.sh`, `qwenctl`, `dgx/opencode_setup.py` ([docs/dgx.md](docs/dgx.md)) |
+| Qwen4 server on the DGX Spark, and OpenCode with it | `dgx/install.sh`, `qwenctl`, `dgx/opencode_setup.py`, `dgx/opencode_proxmox.py` ([docs/dgx.md](docs/dgx.md)) |
 | Manage the cluster from Claude Code (MCP) | `mcp/proxmox/` ([README](mcp/proxmox/README.md)) |
 
 ## Layout

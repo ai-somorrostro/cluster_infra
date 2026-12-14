@@ -9,6 +9,7 @@ agents such as OpenCode. It is not a Proxmox node.
 | `dgx/qwenctl.sh` | the Spark (`~/.local/bin/qwenctl`) | starts, stops and configures the server, changes the model |
 | `dgx/qwen4-watchdog.*` | the Spark (systemd user service) | stops the model before the memory runs out |
 | `dgx/opencode_setup.py` | your machine | configures OpenCode v2 |
+| `dgx/opencode_proxmox.py` | your machine | lets OpenCode manage the Proxmox cluster |
 
 ## The server
 
@@ -41,6 +42,52 @@ It checks the connection first, keeps the rest of `opencode.jsonc` and makes a b
   `medium` does not exist in Qwen4: vLLM answers HTTP 400.
 - **`thinking_token_budget` must stay.** Without it one turn can think until the output limit (measured: 32,768 tokens,
   7 minutes). vLLM cuts the thinking at that number and the model goes on with the answer.
+
+## Operating the Proxmox cluster from OpenCode
+
+OpenCode, not the model, runs the tools. So the Spark does not need any access to the cluster: OpenCode on your machine
+talks to Proxmox through the same MCP server Claude Code uses (`proxmox-mcp-plus`, see [mcp/proxmox](../mcp/proxmox/README.md)),
+with its own token.
+
+### 1. A token for it
+
+Give it its own user, read-only to begin with. In a node shell:
+
+```bash
+pveum user add qwen@pve --comment "OpenCode with Qwen4 (DGX Spark)"
+pveum acl modify / --users qwen@pve --roles PVEAuditor
+pveum user token add qwen@pve opencode --privsep 0     # prints the secret once
+```
+
+Widen the role later, path by path, if it proves reliable (for example `PVEVMUser` on one pool).
+
+> A token of `root@pam` without *Privilege Separation* has all the rights of root. If you use one, tick
+> *Privilege Separation* on it (Datacenter → Permissions → API Tokens → Edit) and add an *API Token Permission* with
+> `PVEAuditor` on `/`. The OpenCode rules below stop the worst, but only the token is a real limit: a 35B model makes
+> more mistakes than the agent the MCP was set up for.
+
+### 2. OpenCode
+
+Needs [`uv`](https://docs.astral.sh/uv/) and a copy of this repo:
+
+```bash
+dgx/opencode_proxmox.py --token-id 'qwen@pve!opencode'     # asks for the secret
+dgx/opencode_proxmox.py --check                            # tests the token and says if it can change the cluster
+opencode service restart                                   # the background server keeps the old config
+```
+
+It writes `~/.config/opencode/proxmox/` (MCP config with the secret, mode 600; the cluster CA; log and job state) and adds
+`mcp.proxmox` and these rules to `opencode.jsonc`, keeping the rest:
+
+| Tools | Rule |
+|---|---|
+| `get_*`, `list_*`, `preflight_*`, `poll_job` | allowed |
+| anything else (start, stop, create, snapshot, config...) | asks first |
+| `delete_*`, `migrate_*`, `restore_backup`, `rollback_snapshot`, `reset_vm`, `get_cluster_join_info` | denied |
+| `execute_vm_command` | denied, and also off in the MCP (`command_policy: deny_all`) |
+| shell: `ssh`, `scp`, `rsync`, `pvesh`, `qm`, `pct` | asks first |
+
+OpenCode applies the last rule that matches, so the script writes them in this order.
 
 ## Why this setup
 

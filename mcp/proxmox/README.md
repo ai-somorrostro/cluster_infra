@@ -23,6 +23,8 @@ Claude Code ──(stdio)──> uvx proxmox-mcp-plus ──(HTTPS :8006 + API t
 
 The MCP uses its **own token** (`mcp-token`), separate from the `root@pam!infra` token in the repo `.env` that the scripts use. Each one can be revoked without breaking the other.
 
+OpenCode can use the same server with its own token: see [docs/dgx.md](../../docs/dgx.md#operating-the-proxmox-cluster-from-opencode).
+
 ## Files
 
 ```
