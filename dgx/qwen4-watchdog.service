@@ -1,0 +1,10 @@
+[Unit]
+Description=Stop the Qwen4 server before the DGX Spark runs out of unified memory
+
+[Service]
+ExecStart=%h/.local/bin/qwen4-watchdog
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
