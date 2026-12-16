@@ -122,6 +122,17 @@ vm/vm_install_vram_killer.sh 105:20480 106:20480     # per-VM limit
 vm/vm_install_vram_killer.sh --uninstall 121
 ```
 
+## vm/vm_install_gpu_idle_reaper.sh 🔌
+
+Installs the `gpu-idle-reaper` service on LXD GPU VMs: GPU processes of the containers that keep GPU memory without computing (under 5 % for 120 min) are stopped, whatever the engine (`docker stop`, `systemctl stop` or kill, depending on where they run). Starts in dry-run mode. See [gpu.md](gpu.md#5-idle-gpus-gpu-idle-reaper).
+
+```bash
+vm/vm_install_gpu_idle_reaper.sh 106 109
+vm/vm_install_gpu_idle_reaper.sh --set EXCLUDE_GPUS=0 105
+vm/vm_install_gpu_idle_reaper.sh --set MODE=enforce 105 106 109
+vm/vm_install_gpu_idle_reaper.sh --uninstall 106
+```
+
 ## vm/vm_to_template.sh 🔌*
 
 Steps:
@@ -226,6 +237,7 @@ host/pve_gpu_passthrough.sh --match "RTX 4090"                  # on the node it
 | `install_docker.sh [user...]` | Official Docker CE (Ubuntu/Debian). Used by `vm_apt_install --with-docker`. |
 | `setup_watchdog.sh` | Watchdog daemon for i6300esb. Used by `vm_watchdog`. |
 | `vram_killer.sh` / `install_vram_killer.sh` | VRAM limit service. Used by `vm_install_vram_killer`. |
+| `gpu_idle_reaper.py` / `install_gpu_idle_reaper.sh` | Stops GPU processes left idle in LXD containers. Used by `vm_install_gpu_idle_reaper`. |
 | `install_nvidia_drivers.sh` | Recommended NVIDIA driver + CUDA + Container Toolkit + nvtop. Run by hand inside the VM. |
 
 All of them can be run by hand inside a VM (`sudo ./script.sh --help`), e.g. on VMs without qemu-guest-agent.

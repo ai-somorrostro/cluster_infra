@@ -41,6 +41,7 @@ Requirements:
 | External VNC to a VM | `vm/vm_enable_vnc.sh --password abc12345 120:5977` |
 | Hardware watchdog (reset if the VM hangs) | `vm/vm_watchdog.sh 120` |
 | Limit VRAM on GPU VMs | `vm/vm_install_vram_killer.sh --limit 8192 105` |
+| Stop models left idle on lab GPUs | `vm/vm_install_gpu_idle_reaper.sh 105 106 109` |
 | Turn VMs into templates | `vm/vm_to_template.sh 120:my-template` |
 | Prepare a node for GPU passthrough | `host/pve_gpu_passthrough.sh --model a6000 --node kalimdor` |
 | NVIDIA drivers inside a VM | `guest/install_nvidia_drivers.sh` (inside the VM) |
@@ -76,7 +77,7 @@ docs/          documentation
 - [docs/script-standard.md](docs/script-standard.md): the standard, the library and how to write a new script
 - [docs/vm-scripts.md](docs/vm-scripts.md): reference of every script with examples, and the old → new mapping
 - [docs/cluster.md](docs/cluster.md): the Azeroth cluster (nodes, storage, conventions, to-do)
-- [docs/gpu.md](docs/gpu.md): GPUs (passthrough, drivers, VRAM limit)
+- [docs/gpu.md](docs/gpu.md): GPUs (passthrough, drivers, VRAM limit, idle GPUs, DCGM)
 - [docs/mig.md](docs/mig.md): MIG slices per LXD container (configurator, checks, boot restore)
 - [docs/dgx.md](docs/dgx.md): the Qwen4 server of the DGX Spark and OpenCode
 - [docs/lab-vscode.md](docs/lab-vscode.md): working in a lab container from VS Code (for students and the teacher)
