@@ -98,7 +98,15 @@ For the LXD lab VMs (one GPU, or one MIG slice, per container). A model left loa
 |---|---|---|
 | Docker container inside the LXD container | `docker stop` | Docker does not restart a container stopped by hand, whatever its restart policy |
 | Main process of a systemd service | `systemctl stop` | `Restart=always` would bring it back after a kill |
-| Anything else: SSH session, tmux, Jupyter kernel, a child such as the Ollama runner | `SIGTERM`, `SIGKILL` after 30 s | Killing the Ollama runner only unloads the model; `ollama serve` keeps running and loads it again on the next request |
+| Anything else | The whole **job**: `SIGTERM` to its root, `SIGKILL` to what is left after 30 s | Killing only the GPU process can leave a broken server behind (`vllm serve` without its engine keeps its port) |
+
+The job is found without knowing the engine. From the GPU process it goes up the process tree while the parent is in the same process group, and stops before:
+
+- a session leader with a terminal (interactive shell: SSH, tmux, editor terminals) or the main process of a systemd service;
+- the container init, or a process that has other sessions below it (an editor server, tmux);
+- if the process leads its own session without a terminal (a Jupyter kernel, a `setsid`/`nohup` daemon), it is the root.
+
+So `vllm serve` started from a shell is stopped with its engine, a `nohup` server or a Jupyter kernel alone with their children, and the Ollama runner alone (`ollama serve`, a service, keeps running and loads the model again on the next request).
 
 It never touches host processes, excluded GPUs or containers, processes under 1 GiB, or GPUs in MIG mode (`nvidia-smi` has no per-instance utilization; DCGM is installed for that but the per-instance measurement is not implemented yet). If a new GPU process shows up in the same container within 15 min of an action, it logs a warning.
 

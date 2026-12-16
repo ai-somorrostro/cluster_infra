@@ -15,8 +15,19 @@ What it does with an idle process depends on where it runs (from its cgroup):
   - Docker container inside the LXD container -> docker stop (Docker does not
     restart a container that was stopped by hand, whatever its restart policy)
   - main process of a systemd service in the container -> systemctl stop
-  - anything else (SSH session, tmux, Jupyter kernel, a child such as the
-    Ollama runner) -> SIGTERM, and SIGKILL 30 s later if still alive
+  - anything else -> the whole job that holds the GPU: SIGTERM to its root,
+    and SIGKILL to whatever is left of it 30 s later
+
+The job is found without knowing the engine: from the GPU process, go up the
+process tree while the parent is in the same process group (what a shell or a
+launcher starts as one job), and stop before a session leader (a shell, a tmux
+pane, an SSH session or an editor terminal, all of which have a terminal; or the
+main process of a systemd service), the container init, or a process that also
+has other sessions below it (an editor server, a terminal multiplexer). A
+process that leads its own session without a terminal (Jupyter kernel, setsid
+daemon) is the root of its job. So "vllm serve" is stopped together with its engine process, an
+orphaned "nohup" server or a Jupyter kernel alone, and the runner of a server
+that is a service (Ollama) alone, leaving the server running.
 
 Safety rules:
   - only processes inside LXD containers are touched, never host processes;
@@ -140,6 +151,104 @@ def proc_info(pid):
     return info
 
 
+def ps_table():
+    """{pid: (ppid, pgid, sid, comm, tty)} of every process."""
+    table = {}
+    for d in os.listdir("/proc"):
+        if not d.isdigit():
+            continue
+        try:
+            with open(f"/proc/{d}/stat") as fh:
+                s = fh.read()
+        except OSError:
+            continue
+        comm = s[s.find("(") + 1:s.rfind(")")]
+        f = s[s.rfind(")") + 2:].split()
+        table[int(d)] = (int(f[1]), int(f[2]), int(f[3]), comm, int(f[4]))
+    return table
+
+
+def container_of(pid):
+    try:
+        with open(f"/proc/{pid}/cgroup") as fh:
+            m = re.search(r"lxc\.payload\.([^/\s]+)", fh.read())
+        return m.group(1) if m else None
+    except OSError:
+        return None
+
+
+def is_container_init(pid):
+    try:
+        with open(f"/proc/{pid}/status") as fh:
+            for line in fh:
+                if line.startswith("NSpid:"):
+                    ns = line.split()[1:]
+                    return len(ns) >= 2 and ns[-1] == "1"
+    except OSError:
+        pass
+    return False
+
+
+def is_service(pid):
+    """True if the process is in the cgroup of a systemd system service."""
+    try:
+        with open(f"/proc/{pid}/cgroup") as fh:
+            return re.search(r"/system\.slice/[^/]+\.service\s*$", fh.read(), re.M) is not None
+    except OSError:
+        return False
+
+
+def is_boundary(pid, table):
+    """A session leader that is not part of a job: an interactive shell (it has a
+    terminal: SSH, tmux, editor terminals) or a systemd service (Ollama server...).
+    A session leader without terminal outside services (a Jupyter kernel, a
+    setsid/nohup daemon) is the job itself."""
+    return table[pid][2] == pid and (table[pid][4] != 0 or is_service(pid))
+
+
+def find_job(pid):
+    """(root pid, [pids of the job]) for a GPU process: see the module docstring."""
+    table = ps_table()
+    kids = {}
+    for q, (pp, *_rest) in table.items():
+        kids.setdefault(pp, []).append(q)
+
+    def subtree(r):
+        out, todo = [], [r]
+        while todo:
+            q = todo.pop()
+            out.append(q)
+            todo.extend(kids.get(q, []))
+        return out
+
+    if pid not in table:
+        return pid, [pid]
+    container = container_of(pid)
+    cur = pid
+    while True:
+        if table[cur][2] == cur:
+            break  # cur leads its own session: nothing above belongs to the job
+        parent = table[cur][0]
+        if parent <= 1 or parent not in table:
+            break
+        if container_of(parent) != container or is_container_init(parent):
+            break
+        if is_boundary(parent, table) or table[parent][1] != table[cur][1]:
+            break  # interactive shell or service, or another process group
+        if any(table[q][2] == q for q in subtree(parent) if q not in (pid, parent)):
+            break  # it also holds other sessions (editor server, tmux...)
+        cur = parent
+    return cur, subtree(cur)
+
+
+def comm_of(pid):
+    try:
+        with open(f"/proc/{pid}/comm") as fh:
+            return fh.read().strip()
+    except OSError:
+        return "?"
+
+
 def fmt_age(s):
     s = int(s)
     return f"{s // 3600}h{s % 3600 // 60:02d}m"
@@ -155,24 +264,19 @@ class Reaper:
         self.recent = []        # (time, container) of actions, to spot respawns
         self.start = time.time()
 
-    def describe(self, pid, info):
+    def plan(self, pid, info):
+        """The action for an idle process: (kind, argument, description)."""
         where = info["container"]
         if info["docker"]:
-            return f"docker container {info['docker'][:12]} in {where}"
+            return "docker-stop", info["docker"], f"docker container {info['docker'][:12]} in {where}"
         if info["unit"]:
-            return f"service {info['unit']} in {where}"
-        return f"process {pid} ({info['comm']}) in {where}"
-
-    def plan(self, pid, info):
-        """The action for an idle process: (kind, argument)."""
-        if info["docker"]:
-            return "docker-stop", info["docker"]
-        if info["unit"]:
-            rc, out, _ = run([self.lxc, "exec", info["container"], "--", "systemctl", "show", "-p", "MainPID",
+            rc, out, _ = run([self.lxc, "exec", where, "--", "systemctl", "show", "-p", "MainPID",
                               "--value", info["unit"]], timeout=30)
             if rc == 0 and out.strip().isdigit() and int(out.strip()) == info["cpid"]:
-                return "systemctl-stop", info["unit"]
-        return "kill", pid
+                return "systemctl-stop", info["unit"], f"service {info['unit']} in {where}"
+        root, members = find_job(pid)
+        extra = f", {len(members)} processes" if len(members) > 1 else ""
+        return "kill", (root, members), f"{comm_of(root)} (pid {root}{extra}) in {where}"
 
     def act(self, kind, arg, info):
         c = info["container"]
@@ -182,22 +286,28 @@ class Reaper:
         if kind == "systemctl-stop":
             rc, _, err = run([self.lxc, "exec", c, "--", "systemctl", "stop", arg], timeout=120)
             return rc == 0, err.strip()
+        root, members = arg
+        # remember who they are, so a reused PID is never killed
+        ident = {q: comm_of(q) for q in members}
+        alive = lambda: [q for q in members if os.path.exists(f"/proc/{q}") and comm_of(q) == ident[q]]
         try:
-            os.kill(arg, signal.SIGTERM)
+            os.kill(root, signal.SIGTERM)
         except ProcessLookupError:
-            return True, ""
+            pass
         except OSError as e:
             return False, str(e)
         for _ in range(TERM_GRACE):
             time.sleep(1)
-            if not os.path.exists(f"/proc/{arg}"):
+            if not alive():
                 return True, ""
-        try:
-            os.kill(arg, signal.SIGKILL)
-        except OSError:
-            pass
+        left = alive()
+        for q in left:
+            try:
+                os.kill(q, signal.SIGKILL)
+            except OSError:
+                pass
         time.sleep(1)
-        return not os.path.exists(f"/proc/{arg}"), "needed SIGKILL"
+        return not alive(), f"needed SIGKILL for {len(left)} of {len(members)} processes"
 
     def notify(self, info, text):
         c = info["container"]
@@ -277,8 +387,9 @@ class Reaper:
     def handle(self, pid, info, mem, idle, index):
         now = time.time()
         self.done[pid] = now
-        kind, arg = self.plan(pid, info)
-        what = self.describe(pid, info)
+        if not os.path.exists(f"/proc/{pid}"):
+            return  # already gone with another job of the same tick
+        kind, arg, what = self.plan(pid, info)
         desc = f"GPU {index}: {what}, {mem} MiB, GPU idle for {fmt_age(idle)}"
         if self.a.mode != "enforce":
             log(f"DRY-RUN would {kind} {desc}")
